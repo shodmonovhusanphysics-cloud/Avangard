@@ -25,22 +25,24 @@ from aiogram.types import (
 )
 
 # =========================================================
-# MUHIT O'ZGARUVCHILARI (ENVIRONMENT VARIABLES):
+# MUHIT O'ZGARUVCHILARI VA ASOSIY SOZLAMALAR:
 # =========================================================
-BOT_TOKEN = os.environ.get("BOT_TOKEN", "")
-ADMIN_ID = int(os.environ.get("ADMIN_ID", "0"))
-CHANNEL_ID = int(os.environ.get("CHANNEL_ID", "0"))
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "9281594188:AAHtj2gEj9PsvEdoSHYZJo_bJlH4It9skhs")
+ADMIN_ID = int(os.environ.get("ADMIN_ID", "8924131788"))
+CHANNEL_ID = int(os.environ.get("CHANNEL_ID", "-1005855173486"))
 # =========================================================
 
 ADMIN_USERNAME = "@disciplin_e"
 DB_NAME = "fizika_kutubxona.db"
-DAILY_FREE_LIMIT = 10  # Kunlik bepul kitoblar limiti
+INITIAL_FREE_BOOKS = 5   # Yangi foydalanuvchiga 1 marta beriladigan bepul kitoblar
+PROMO_BONUS_BOOKS = 10   # Har bir promokod beradigan qo'shimcha kitoblar
 
 logging.basicConfig(level=logging.INFO)
 bot = Bot(token=BOT_TOKEN)
 dp = Dispatcher()
 
 USER_PROMO_BTN = "🎟 Promokod kiritish"
+ADMIN_RESET_BTN = "🔄 Statistika resetchi"
 
 
 class PromoState(StatesGroup):
@@ -53,7 +55,7 @@ def get_admin_keyboard() -> ReplyKeyboardMarkup:
         keyboard=[
             [KeyboardButton(text="🎟 Promo faollashtirgich")],
             [KeyboardButton(text="📊 Statistika"), KeyboardButton(text="📚 Kitoblar")],
-            [KeyboardButton(text="👥 Faol foydalanuvchilar")],
+            [KeyboardButton(text="👥 Faol foydalanuvchilar"), KeyboardButton(text=ADMIN_RESET_BTN)],
         ],
         resize_keyboard=True,
     )
@@ -182,7 +184,7 @@ async def init_db():
                 full_name TEXT,
                 username TEXT,
                 last_download_date TEXT,
-                extra_credits INTEGER DEFAULT 0,
+                extra_credits INTEGER DEFAULT 5,
                 daily_count INTEGER DEFAULT 0,
                 total_downloads INTEGER DEFAULT 0
             )
@@ -207,16 +209,16 @@ async def init_db():
 
 
 async def upsert_user(db: aiosqlite.Connection, user):
-    """Foydalanuvchi ismi va username'ini bazada saqlaydi va yangilab boradi"""
+    """Yangi foydalanuvchiga 1 martalik 5 ta kredit beradi, mavjudini yangilaydi"""
     await db.execute(
         """
-        INSERT INTO users (user_id, full_name, username, daily_count, total_downloads)
-        VALUES (?, ?, ?, 0, 0)
+        INSERT INTO users (user_id, full_name, username, extra_credits, daily_count, total_downloads)
+        VALUES (?, ?, ?, ?, 0, 0)
         ON CONFLICT(user_id) DO UPDATE SET
             full_name = excluded.full_name,
             username = excluded.username
         """,
-        (user.id, user.full_name, user.username),
+        (user.id, user.full_name, user.username, INITIAL_FREE_BOOKS),
     )
 
 
@@ -254,27 +256,74 @@ async def cmd_start(message: Message, state: FSMContext):
 
     async with aiosqlite.connect(DB_NAME) as db:
         await upsert_user(db, message.from_user)
+        cursor = await db.execute("SELECT extra_credits FROM users WHERE user_id = ?", (user_id,))
+        row = await cursor.fetchone()
+        remaining = row[0] if row else INITIAL_FREE_BOOKS
         await db.commit()
 
     text = (
         f"Assalomu alaykum, <b>{html.escape(full_name)}</b>!\n\n"
-        "📚 Fizikaga oid kitoblarni izlash botiga xush kelibsiz.\n"
-        "Kerakli kitob nomini kirill yoki lotin harflarida yozib yuboring "
-        "(masalan: <i>Savelyev fizika</i> yoki <i>Умумий физика</i>).\n\n"
-        f"ℹ️ <b>Qoida:</b> Kuniga <b>{DAILY_FREE_LIMIT} ta</b> kitobni bepul yuklab olishingiz mumkin.\n"
-        f"🔑 Promo-kodni faollashtirish uchun pastdagi <b>«{USER_PROMO_BTN}»</b> tugmasini bosing "
-        "yoki <code>/kod so'z</code> yuboring."
+        "📚 Kitoblarni izlash botiga xush kelibsiz.\n"
+        "Kerakli kitob nomini kirill yoki lotin harflarida yozib yuboring.\n\n"
+        f"ℹ️ <b>Qoida:</b> Yangi foydalanuvchiga <b>{INITIAL_FREE_BOOKS} ta</b> kitobni bepul ochish imkoni beriladi.\n"
+        f"🎟 Sizda hozir <b>{remaining} ta</b> kitob ochish imkoni mavjud.\n"
+        f"🔑 Limit tugagach, yana <b>+{PROMO_BONUS_BOOKS} ta</b> kitob ochish uchun pastdagi "
+        f"<b>«{USER_PROMO_BTN}»</b> tugmasini bosing yoki <code>/kod so'z</code> yuboring."
     )
 
     if user_id == ADMIN_ID:
         text += (
             "\n\n👑 <b>Admin rejimi faol (Cheksiz / No Limit):</b>\n"
             "• Pastdagi tugmalar orqali promo-kod yarating va statistikani kuzating\n"
-            "• Tezkor buyruqlar: <code>/addkod uyqu</code> | <code>/stat</code> | <code>/kitoblar</code> | <code>/foydalanuvchi</code>"
+            "• Tezkor buyruqlar: <code>/addkod uyqu</code> | <code>/stat</code> | <code>/kitoblar</code> | <code>/foydalanuvchi</code> | <code>/resetstat</code>"
         )
         await message.answer(text, parse_mode="HTML", reply_markup=get_admin_keyboard())
     else:
         await message.answer(text, parse_mode="HTML", reply_markup=get_user_keyboard())
+
+
+# =========================================================
+# FAQAT ADMIN UCHUN: STATISTIKA RESETCHI (TUGMA VA /resetstat)
+# =========================================================
+@dp.message(Command("resetstat"), F.from_user.id == ADMIN_ID)
+@dp.message(F.text == ADMIN_RESET_BTN, F.from_user.id == ADMIN_ID)
+async def cmd_reset_stats(message: Message, state: FSMContext):
+    await state.clear()
+    confirm_kb = InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="✅ Ha, statistikani nolga tushirish", callback_data="confirm_reset_stats")],
+            [InlineKeyboardButton(text="❌ Bekor qilish", callback_data="cancel_reset_stats")],
+        ]
+    )
+    await message.answer(
+        "⚠️ <b>Statistika resetchi</b>\n\n"
+        "Barcha kitoblar va foydalanuvchilarning yuklab olish hisoblagichlari <b>0</b> ga tushiriladi "
+        "(kitoblar va obunachilar bazada saqlanib qoladi).\n\n"
+        "Tasdiqlaysizmi?",
+        parse_mode="HTML",
+        reply_markup=confirm_kb,
+    )
+
+
+@dp.callback_query(F.data == "confirm_reset_stats", F.from_user.id == ADMIN_ID)
+async def execute_reset_stats(callback: CallbackQuery):
+    async with aiosqlite.connect(DB_NAME) as db:
+        await db.execute("UPDATE books SET search_count = 0")
+        await db.execute("UPDATE users SET total_downloads = 0, daily_count = 0, last_download_date = NULL")
+        await db.commit()
+
+    await callback.message.edit_text(
+        "✅ <b>Statistika muvaffaqiyatli nolga tushirildi!</b>\n"
+        "Barcha yuklab olish hisoblagichlari yangidan boshlandi.",
+        parse_mode="HTML",
+    )
+    await callback.answer("Statistika tozalandi!")
+
+
+@dp.callback_query(F.data == "cancel_reset_stats", F.from_user.id == ADMIN_ID)
+async def cancel_reset_stats(callback: CallbackQuery):
+    await callback.message.edit_text("❌ Statistikani tozalash bekor qilindi.")
+    await callback.answer()
 
 
 # =========================================================
@@ -291,8 +340,8 @@ async def promo_activator_btn(message: Message, state: FSMContext):
     )
     await message.answer(
         "🎟 <b>Promo faollashtirgich</b>\n\n"
-        "Yangi 1 martalik promo-kod yaratish uchun istalgan so‘z yoki raqam yozib yuboring "
-        "(masalan: <code>fizika77</code>).\n\n"
+        f"Yangi 1 martalik promo-kod (+{PROMO_BONUS_BOOKS} ta kitob) yaratish uchun istalgan so‘z yoki raqam yozib yuboring "
+        "(masalan: <code>kitob77</code>).\n\n"
         "Yoki pastdagi tugma orqali avtomatik kod yarating:",
         parse_mode="HTML",
         reply_markup=inline_kb,
@@ -301,14 +350,14 @@ async def promo_activator_btn(message: Message, state: FSMContext):
 
 @dp.callback_query(F.data == "gen_random_promo", F.from_user.id == ADMIN_ID)
 async def generate_random_promo(callback: CallbackQuery, state: FSMContext):
-    random_code = "fiz" + "".join(random.choices(string.digits, k=4))
+    random_code = "kod" + "".join(random.choices(string.digits, k=4))
     async with aiosqlite.connect(DB_NAME) as db:
         await db.execute("INSERT OR REPLACE INTO promo_codes (code, is_used) VALUES (?, 0)", (random_code,))
         await db.commit()
         await state.clear()
     await callback.message.edit_text(
         f"✅ <b>1 martalik promo-kod yaratildi va faollashtirildi!</b>\n\n"
-        f"🔑 Kod: <code>{random_code}</code>\n"
+        f"🔑 Kod: <code>{random_code}</code> (+{PROMO_BONUS_BOOKS} ta kitob)\n"
         f"📋 Foydalanuvchiga yuborish uchun: <code>/kod {random_code}</code>",
         parse_mode="HTML",
     )
@@ -327,7 +376,7 @@ async def cancel_promo_creation(callback: CallbackQuery, state: FSMContext):
     F.from_user.id == ADMIN_ID,
     F.text,
     ~F.text.startswith("/"),
-    ~F.text.in_(["📊 Statistika", "📚 Kitoblar", "👥 Faol foydalanuvchilar", "🎟 Promo faollashtirgich"]),
+    ~F.text.in_(["📊 Statistika", "📚 Kitoblar", "👥 Faol foydalanuvchilar", "🎟 Promo faollashtirgich", ADMIN_RESET_BTN]),
 )
 async def save_typed_promo(message: Message, state: FSMContext):
     new_code = message.text.strip().lower()
@@ -344,7 +393,7 @@ async def save_typed_promo(message: Message, state: FSMContext):
     await state.clear()
     await message.answer(
         f"✅ <b>1 martalik promo-kod yaratildi va faollashtirildi!</b>\n\n"
-        f"🔑 Kod: <code>{new_code}</code>\n"
+        f"🔑 Kod: <code>{new_code}</code> (+{PROMO_BONUS_BOOKS} ta kitob)\n"
         f"📋 Foydalanuvchiga yuborish uchun: <code>/kod {new_code}</code>",
         parse_mode="HTML",
         reply_markup=get_admin_keyboard(),
@@ -368,7 +417,7 @@ async def cmd_add_code(message: Message, state: FSMContext):
         await db.execute("INSERT OR REPLACE INTO promo_codes (code, is_used) VALUES (?, 0)", (new_code,))
         await db.commit()
     await message.answer(
-        f"✅ Bir martalik kod yaratildi: <code>{new_code}</code>\n"
+        f"✅ Bir martalik kod yaratildi: <code>{new_code}</code> (+{PROMO_BONUS_BOOKS} ta kitob)\n"
         f"Foydalanuvchi kiritishi uchun: <code>/kod {new_code}</code>",
         parse_mode="HTML",
         reply_markup=get_admin_keyboard(),
@@ -404,11 +453,17 @@ async def activate_promo_code(message: Message, code_input: str):
         else:
             await db.execute("UPDATE promo_codes SET is_used = 1 WHERE code = ?", (code_input,))
             await upsert_user(db, message.from_user)
-            await db.execute("UPDATE users SET extra_credits = extra_credits + 10 WHERE user_id = ?", (user_id,))
+            await db.execute(
+                "UPDATE users SET extra_credits = COALESCE(extra_credits, 0) + ? WHERE user_id = ?",
+                (PROMO_BONUS_BOOKS, user_id),
+            )
+            cursor = await db.execute("SELECT extra_credits FROM users WHERE user_id = ?", (user_id,))
+            total_credits = (await cursor.fetchone())[0]
             await db.commit()
             await message.answer(
-                "🎉 <b>Promo-kod faollashtirildi!</b>\n"
-                "Sizga yana <b>10 ta kitob</b> yuklab olish imkoni berildi.",
+                f"🎉 <b>Promo-kod faollashtirildi!</b>\n"
+                f"Sizga yana <b>+{PROMO_BONUS_BOOKS} ta kitob</b> ochish imkoni berildi.\n"
+                f"📊 Jami qolgan imkoniyat: <b>{total_credits} ta kitob</b>.",
                 parse_mode="HTML",
                 reply_markup=reply_kb,
             )
@@ -428,7 +483,7 @@ async def user_promo_btn(message: Message, state: FSMContext):
     await message.answer(
         "🎟 <b>Promokod kiritish</b>\n\n"
         "Admin tomonidan berilgan 1 martalik promo-kodni yozib yuboring "
-        "(masalan: <code>fiz1234</code>):",
+        "(masalan: <code>kod1234</code>):",
         parse_mode="HTML",
         reply_markup=inline_kb,
     )
@@ -585,7 +640,7 @@ async def cmd_stats(message: Message, state: FSMContext):
 
 
 # =========================================================
-# KUCHAYTIRILGAN QIDIRUV VA LIMIT TIZIMI
+# KUCHAYTIRILGAN QIDIRUV VA BIR MARTALIK + PROMOKOD LIMITI
 # =========================================================
 @dp.message(F.text & ~F.text.startswith("/"))
 async def search_book(message: Message, state: FSMContext):
@@ -593,34 +648,22 @@ async def search_book(message: Message, state: FSMContext):
     query = message.text.strip()
     user_id = message.from_user.id
     today = datetime.now().strftime("%Y-%m-%d")
+
     async with aiosqlite.connect(DB_NAME) as db:
         await upsert_user(db, message.from_user)
         cursor = await db.execute(
-            "SELECT last_download_date, extra_credits, daily_count FROM users WHERE user_id = ?",
+            "SELECT extra_credits FROM users WHERE user_id = ?",
             (user_id,),
         )
         row = await cursor.fetchone()
-        last_date, extra_credits, daily_count = row if row else (None, 0, 0)
-        daily_count = daily_count or 0
-        extra_credits = extra_credits or 0
+        remaining_credits = (row[0] if row and row[0] is not None else 0)
 
-        if last_date != today:
-            daily_count = 0
-
-        can_download = False
-        used_credit = False
-        if user_id == ADMIN_ID:
-            can_download = True  # Admin uchun cheksiz (No Limit)
-        elif daily_count < DAILY_FREE_LIMIT:
-            can_download = True
-        elif extra_credits > 0:
-            can_download = True
-            used_credit = True
+        can_download = (user_id == ADMIN_ID) or (remaining_credits > 0)
 
         if not can_download:
             await message.answer(
-                f"⏳ Siz bugungi <b>{DAILY_FREE_LIMIT} ta bepul</b> kitob yuklab olish limitidan foydalanib bo'ldingiz.\n\n"
-                f"Yana kitob yuklab olish uchun <b>1 martalik promo-kod</b> oling.\n"
+                f"⏳ Sizdagi <b>bepul {INITIAL_FREE_BOOKS} ta</b> (va avvalgi promokod) kitob ochish limiti tugadi.\n\n"
+                f"Yana <b>+{PROMO_BONUS_BOOKS} ta</b> kitob yuklab olish uchun <b>1 martalik promo-kod</b> oling.\n"
                 f"📩 Kodni {ADMIN_USERNAME} dan oling va pastdagi <b>«{USER_PROMO_BTN}»</b> tugmasi "
                 f"yoki <code>/kod sizning_kodingiz</code> orqali kiriting.",
                 parse_mode="HTML",
@@ -657,28 +700,36 @@ async def search_book(message: Message, state: FSMContext):
         if best_match and best_score >= 60:
             b_id, file_id, file_name, caption = best_match
             if user_id != ADMIN_ID:
-                if used_credit:
-                    await db.execute(
-                        "UPDATE users SET extra_credits = extra_credits - 1, total_downloads = COALESCE(total_downloads, 0) + 1 WHERE user_id = ?",
-                        (user_id,),
-                    )
-                else:
-                    await db.execute(
-                        "UPDATE users SET last_download_date = ?, daily_count = ?, total_downloads = COALESCE(total_downloads, 0) + 1 WHERE user_id = ?",
-                        (today, daily_count + 1, user_id),
-                    )
-            else:
+                new_credits = max(0, remaining_credits - 1)
                 await db.execute(
-                    "UPDATE users SET total_downloads = COALESCE(total_downloads, 0) + 1 WHERE user_id = ?",
-                    (user_id,),
+                    """
+                    UPDATE users
+                    SET extra_credits = ?,
+                        last_download_date = ?,
+                        total_downloads = COALESCE(total_downloads, 0) + 1
+                    WHERE user_id = ?
+                    """,
+                    (new_credits, today, user_id),
+                )
+            else:
+                new_credits = "Cheksiz"
+                await db.execute(
+                    """
+                    UPDATE users
+                    SET last_download_date = ?,
+                        total_downloads = COALESCE(total_downloads, 0) + 1
+                    WHERE user_id = ?
+                    """,
+                    (today, user_id),
                 )
 
             await db.execute("UPDATE books SET search_count = search_count + 1 WHERE id = ?", (b_id,))
             await db.commit()
 
+            credit_info = f"\n🎟 Qolgan imkoniyat: <b>{new_credits} ta kitob</b>" if user_id != ADMIN_ID else ""
             await message.answer_document(
                 document=file_id,
-                caption=f"📖 <b>{html.escape(file_name)}</b>\n\n✅ So'rovingiz bo'yicha topildi.",
+                caption=f"📖 <b>{html.escape(file_name)}</b>\n\n✅ So'rovingiz bo'yicha topildi.{credit_info}",
                 parse_mode="HTML",
             )
         else:
